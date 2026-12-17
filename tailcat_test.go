@@ -2207,3 +2207,27 @@ func TestPeerKey(t *testing.T) {
 		}
 	}
 }
+
+func TestLockContextKeepsTheCallersDeadline(t *testing.T) {
+	var mu sync.Mutex
+	if err := lockContext(context.Background(), &mu); err != nil {
+		t.Fatalf("free mutex: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := lockContext(ctx, &mu); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("held mutex: %v; want DeadlineExceeded", err)
+	}
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("gave up after %v; want about 50ms", waited)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		mu.Unlock()
+	}()
+	if err := lockContext(context.Background(), &mu); err != nil {
+		t.Fatalf("mutex released while waiting: %v", err)
+	}
+	mu.Unlock()
+}
