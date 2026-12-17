@@ -73,8 +73,9 @@ all its child handles, interrupts active calls, and waits for teardown off-threa
 Prefer explicit close when shutdown completion matters.
 `drain` waits for TCP shutdown traffic before the peer is closed.
 
-Explicit close and deinitialization use a dedicated teardown thread, so shutdown
-can interrupt idle I/O even when the Dispatch worker pool is fully occupied.
+Explicit close and deinitialization run each close on a thread of its own, so
+shutdown can interrupt idle I/O even when Dispatch's worker pools are fully
+occupied, and a close that hangs holds up no other.
 
 ### Cancellation and I/O
 
@@ -85,6 +86,14 @@ waiting on a worker queue counts toward the deadline. C buffers and tokens stay
 alive until the original synchronous call returns. Completion can win a
 cancellation race, in which case the successful result is delivered and owned
 normally.
+
+Each blocking call runs on a serial Dispatch queue of its own. Those draw on
+Dispatch's overcommit threads, so any number of idle receives and accepts parked
+in C never stops a later call from starting. A call whose C operation outlives its
+deadline, or its cancellation, by two seconds is given up on: the caller gets
+`TailcatError.timeout` or `CancellationError`, and the late result is dropped (a
+connection or listener in it closes itself). A connection whose receive or send
+was given up on this way may have lost bytes, so close it.
 
 One receive and one send can run concurrently on worker threads. Overlapping
 receives, or overlapping sends/`closeWrite` calls, throw `invalidArgument`;

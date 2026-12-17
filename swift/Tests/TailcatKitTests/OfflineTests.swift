@@ -40,6 +40,76 @@ struct OfflineTests {
         catch { #expect(error is CancellationError) }
     }
 
+    /// Calls parked in C must not hold the threads later calls start on:
+    /// Dispatch's constrained pool stops at 64 threads on a Mac.
+    @Test func parkedCallsLeaveRoomForMore() async throws {
+        let release = DispatchSemaphore(value: 0)
+        let parked = 100
+        let calls = (0..<parked).map { _ in
+            Task { try await Blocking.run { _ in release.wait() } }
+        }
+        defer {
+            for _ in 0..<parked { release.signal() }
+        }
+        let started = ContinuousClock.now
+        #expect(try await Blocking.run(timeout: .seconds(5)) { _ in 42 } == 42)
+        #expect(ContinuousClock.now - started < .seconds(2))
+        for _ in 0..<parked { release.signal() }
+        for call in calls { try await call.value }
+    }
+
+    /// A call that outlives its deadline by the grace is given up on, and its
+    /// late result is dropped rather than handed to anyone.
+    @Test func anOverrunIsAbandonedAndItsLateResultDropped() async throws {
+        final class Probe: Sendable {
+            let dropped: @Sendable () -> Void
+            init(dropped: @escaping @Sendable () -> Void) { self.dropped = dropped }
+            deinit { dropped() }
+        }
+        let returned = DispatchSemaphore(value: 0)
+        let dropped = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let started = ContinuousClock.now
+        do {
+            _ = try await Blocking.run(timeout: .milliseconds(50), grace: .milliseconds(100)) { _ in
+                release.wait() // ignores the token, as an overrunning call would
+                defer { returned.signal() }
+                return Probe { dropped.signal() }
+            }
+            Issue.record("an overrunning call returned its result")
+        } catch {
+            #expect(error as? TailcatError == .timeout)
+        }
+        #expect(ContinuousClock.now - started < .seconds(2))
+        release.signal()
+        #expect(signalled(returned))
+        #expect(signalled(dropped))
+    }
+
+    /// A cancelled call that C doesn't end is given up on after the grace.
+    @Test func aCancelledOverrunIsAbandoned() async throws {
+        let release = DispatchSemaphore(value: 0)
+        let call = Task {
+            try await Blocking.run(grace: .milliseconds(100)) { _ in release.wait() }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        let started = ContinuousClock.now
+        call.cancel()
+        do { try await call.value; Issue.record("a cancelled overrun returned") }
+        catch { #expect(error is CancellationError) }
+        #expect(ContinuousClock.now - started < .seconds(2))
+        release.signal()
+    }
+
+    /// A result inside the grace still wins over the backstop.
+    @Test func aResultWithinTheGraceWins() async throws {
+        let value = try await Blocking.run(timeout: .milliseconds(10), grace: .seconds(5)) { _ in
+            Thread.sleep(forTimeInterval: 0.1)
+            return 7
+        }
+        #expect(value == 7)
+    }
+
     @Test func serverBeforeStartAndAfterClose() async throws {
         let identity = try Identity.generate()
         let server = try TailcatServer(configuration: .init(identity: identity, relay: .region(302)))
@@ -73,4 +143,9 @@ struct OfflineTests {
         #expect(!relay.isDirect)
         #expect(relay.relayRegionCode == "test")
     }
+}
+
+/// Waits up to 5 s for semaphore, from synchronous code.
+private func signalled(_ semaphore: DispatchSemaphore) -> Bool {
+    semaphore.wait(timeout: .now() + 5) == .success
 }

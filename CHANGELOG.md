@@ -19,6 +19,21 @@
   its UDP endpoint, or relayed, with the DERP region. It reads the
   server's own path state and sends nothing, so it is cheap to poll.
   TailcatKit exposes it as `TailcatServer.peerPaths()`.
+- A client call waiting for another call's slow start (one fetching
+  the DERP map, say) now gives up at its own deadline, as does a
+  server's `StartContext`. `Client.DiscoPing` no longer blocks past its
+  context while the tunnel's outbound queue is full: its TSMP nudge is
+  sent apart.
+- TailcatKit runs each blocking C call on a serial queue of its own,
+  drawing on Dispatch's overcommit threads, so idle receives and
+  accepts parked in C can no longer use up Dispatch's constrained pool
+  (64 threads on a Mac) and stop later calls, dials included, from
+  even starting. A call whose C operation outlives its deadline or
+  cancellation by two seconds is given up on: the caller gets
+  `TailcatError.timeout` or `CancellationError`, and the late result
+  is dropped, closing any connection or listener in it. Each close
+  runs on a thread of its own, so one that hangs no longer holds up
+  every later close in the process.
 
 ## v0.8.0 (2026-11-22)
 
