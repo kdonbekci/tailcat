@@ -309,6 +309,42 @@ struct LocalRelayTests {
         await server.close()
     }
 
+    @Test func peerPathsNameEachConnectedClient() async throws {
+        let server = try Self.server()
+        do {
+            let listener = try await server.listen(on: 0)
+            let address = try await server.start()
+            #expect(try await server.peerPaths().isEmpty)
+            let identity = try Identity.generate()
+            let client = try TailcatClient(address: address, identity: identity, derpMapURL: URL(string: "none"))
+            do {
+                let outgoing = try await client.connect(port: listener.port)
+                let incoming = try await listener.accept(timeout: .seconds(10))
+                // The path may still be settling just after the dial.
+                let clock = ContinuousClock()
+                let deadline = clock.now.advanced(by: .seconds(10))
+                var path = try await server.peerPaths()[identity.publicKey]
+                while path == nil, clock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(50))
+                    path = try await server.peerPaths()[identity.publicKey]
+                }
+                let found = try #require(path)
+                if found.isDirect {
+                    #expect(found.endpoint != nil && found.relayRegionCode == nil)
+                } else {
+                    #expect(found.endpoint == nil && found.relayRegionCode != nil)
+                }
+                #expect(try await server.peerPaths().count == 1)
+
+                try await server.deny(identity.publicKey)
+                #expect(try await server.peerPaths().isEmpty)
+                await outgoing.close(); await incoming.close()
+            } catch { await client.close(); throw error }
+            await client.close()
+        } catch { await server.close(); throw error }
+        await server.close()
+    }
+
     @Test func clientIdentityAndExpiredOperations() async throws {
         let server = try Self.server()
         do {

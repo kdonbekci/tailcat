@@ -136,7 +136,9 @@ returns JSON with latency in seconds, endpoint, and DERP-region information.
 `tc_server_deny_client` removes one and disconnects that client; admission stays
 restricted, so denying the last key admits nobody. A connection's
 `peer_public_key` is recorded when it is accepted, so it stays reported after the
-client is denied.
+client is denied. `tc_server_peers` returns JSON with each known client's path,
+direct (with its endpoint) or relayed (with the DERP region), read from the
+server's own state without sending anything.
 `tc_drain` waits for TCP shutdown
 using the supplied token deadline, and is a no-op before startup.
 

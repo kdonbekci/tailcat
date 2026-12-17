@@ -89,6 +89,18 @@ public actor TailcatServer {
         }
     }
 
+    /// How packets reach each client the server has a path to now, by its node
+    /// key. Reads the server's own path state and sends nothing, so it is cheap
+    /// to poll. A client whose path is still settling, or one just
+    /// disconnected, is missing. Requires a started server.
+    public func peerPaths(timeout: Duration? = .seconds(5)) async throws -> [NodePublicKey: PeerPath] {
+        let raw = try handle.value()
+        let json = try await Blocking.run(timeout: timeout) { token in
+            try CAPI.string { tc_server_peers(raw, token, $0, $1) }
+        }
+        return try PeerPath.decode(Data(json.utf8))
+    }
+
     /// Waits for TCP shutdown traffic before closing the peer. Use a finite limit.
     public func drain(timeout: Duration = .seconds(5)) async throws {
         let raw = try handle.value()
@@ -103,5 +115,42 @@ public actor TailcatServer {
         address = nil
         await handle.close()
         logger.log("TailcatServer: closed")
+    }
+}
+
+/// How packets reach one client of a ``TailcatServer`` now.
+public struct PeerPath: Sendable, Hashable {
+    /// Whether packets go straight to the client over UDP rather than through
+    /// a DERP relay.
+    public let isDirect: Bool
+    /// The client's UDP endpoint (host:port) when direct. A network address:
+    /// keep it out of logs.
+    public let endpoint: String?
+    /// The DERP region relaying packets when not direct.
+    public let relayRegionCode: String?
+
+    public init(isDirect: Bool, endpoint: String?, relayRegionCode: String?) {
+        self.isDirect = isDirect
+        self.endpoint = endpoint
+        self.relayRegionCode = relayRegionCode
+    }
+
+    static func decode(_ json: Data) throws -> [NodePublicKey: PeerPath] {
+        struct Raw: Decodable {
+            var public_key: String
+            var direct: Bool
+            var endpoint: String?
+            var derp_region_code: String?
+        }
+        var paths: [NodePublicKey: PeerPath] = [:]
+        for raw in try JSONDecoder().decode([Raw].self, from: json) {
+            guard let key = NodePublicKey(rawValue: raw.public_key) else {
+                throw TailcatError.internalError("server peers contained an invalid key")
+            }
+            paths[key] = PeerPath(isDirect: raw.direct,
+                                  endpoint: raw.direct ? raw.endpoint : nil,
+                                  relayRegionCode: raw.direct ? nil : raw.derp_region_code)
+        }
+        return paths
     }
 }

@@ -14,6 +14,11 @@
   accepted connection, recorded at accept so it survives a deny, and
   the server's for a dialed one. TailcatKit exposes them as
   `TailcatServer.deny(_:)` and `Connection.peerKey`.
+- libtailcat has a new `tc_server_peers` export, which reports how
+  packets reach each client a server has a path to now: direct, with
+  its UDP endpoint, or relayed, with the DERP region. It reads the
+  server's own path state and sends nothing, so it is cheap to poll.
+  TailcatKit exposes it as `TailcatServer.peerPaths()`.
 
 ## v0.8.0 (2026-11-22)
 

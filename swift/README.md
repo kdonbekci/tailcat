@@ -129,7 +129,9 @@ flows. Configure it before startup when access should be restricted immediately.
 so denying the last key admits nobody. The denied client's open connections stall
 rather than reset, so close them: `Connection.peerKey`, read from the
 connection's `tc_info` `peer_public_key`, names the authenticated client behind
-each accepted connection (and the server, on a dialed one).
+each accepted connection (and the server, on a dialed one). `peerPaths()` reads
+how packets reach each client now, direct or through which relay region, from the
+server's own state without sending anything, so it is cheap to poll.
 Addresses and private/pre-shared keys are secrets. The wrapper never logs them.
 `LogSink` receives Swift lifecycle messages; the C API discards Go logs.
 
