@@ -124,6 +124,45 @@ $ tailcat serve 5555:10.2.200.213:5555
 
 Then on the client, `tailcat forward tcXXXXXXXXX 5555` followed by `adb connect 127.0.0.1:5555`. Write IPv6 targets in brackets: `5555:[fd7a::1]:5555`.
 
+### Expose a local Unix-domain socket
+
+A serve argument starting with `/` (or `unix:`, which also allows a
+relative path) proxies connections to a local Unix-domain stream
+socket. Without a port, the socket gets every port not otherwise
+served, so a client needs no port number:
+
+```sh
+$ tailcat serve /run/git-annex/socket
+# Proxying all other ports to unix:/run/git-annex/socket
+# 🐈 Server listening with new address: tcXXXXXXXXX
+```
+
+```sh
+$ tailcat tcXXXXXXXXX
+```
+
+Each client connection gets its own connection to the socket. tailcat
+doesn't create the socket or change its permissions, and refuses to
+start if it doesn't exist. To serve several sockets, or a socket
+alongside other services, give each one a port with a mapping:
+
+```sh
+$ tailcat serve 22,8022:/run/app.sock
+```
+
+### Show the address as a QR code
+
+Pass `--qr` to `serve` to also print the tailcat address as a QR code,
+for copying it off a screen you can't paste from, such as a remote
+console. Scanning it with a phone camera gets you the address as text
+to copy; nothing opens automatically.
+
+```sh
+$ tailcat serve --qr 8080
+# 🐈 Server listening with new address: tcXXXXXXXXX
+[QR code]
+```
+
 ### Forward local ports to a tailcat server
 
 To make ports served by a tailcat server available as ordinary local TCP ports (for browsers, database clients, or other tools that do not support SOCKS or stdio), run `forward` with the server's tailcat address:
@@ -336,14 +375,15 @@ are always refused. `tailcat --json perf` prints the results as JSON.
 
 By default a server prints its address and then stays quiet. `--log`
 adds an access log on stderr: one line when a client is allowed in,
-and one when each of its TCP connections opens and closes.
+and one when each of its TCP connections or UDP flows opens and
+closes. A UDP flow closes after two minutes without traffic.
 
 ```sh
 $ tailcat serve --log 8000
 # 🐈 Server listening with new address: tcXXXXXXXXX
 2026/01/30 11:04:02 [peer] allowed key=nodekey:abc123...
-2026/01/30 11:04:02 [conn] open peer=nodekey:abc123... port=8000 service=forward via=derp:sfo
-2026/01/30 11:04:11 [conn] close peer=nodekey:abc123... port=8000 service=forward duration=8.104s
+2026/01/30 11:04:02 [conn] open peer=nodekey:abc123... proto=tcp port=8000 service=forward via=derp:sfo
+2026/01/30 11:04:11 [conn] close peer=nodekey:abc123... proto=tcp port=8000 service=forward duration=8.104s
 ```
 
 Clients are identified by public key, the same value `--allow` takes.
