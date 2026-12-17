@@ -58,8 +58,11 @@ public final class Connection: Sendable {
     }
 
     /// Returns available bytes up to maxLength, or empty Data at TCP EOF.
-    /// Cancellation/timeout leaves the connection usable. Bytes returned with
-    /// an error are delivered first; the next receive reports that error.
+    /// Cancellation/timeout leaves the connection usable, unless the read
+    /// outlives it in C by two seconds: then the receive throws
+    /// ``TailcatError/abandoned`` (or a CancellationError) and closes the
+    /// connection. Bytes returned with an error are delivered first; the
+    /// next receive reports that error.
     public func receive(maxLength: Int = 65_536, timeout: Duration? = nil) async throws -> Data {
         guard maxLength > 0 else { throw TailcatError.invalidArgument("maxLength must be positive") }
         let raw = try handle.value()
@@ -69,7 +72,7 @@ public final class Connection: Sendable {
             state.reading = true
         }
         defer { state.withLock { $0.reading = false } }
-        return try await Blocking.run(timeout: timeout) { [state] token in
+        return try await Blocking.run(timeout: timeout, abandon: { [handle] in handle.retire() }) { [state] token in
             let eof = try state.withLock { state in
                 if let error = state.pendingError {
                     state.pendingError = nil
@@ -103,7 +106,7 @@ public final class Connection: Sendable {
         let raw = try handle.value()
         try beginWrite()
         defer { state.withLock { $0.writing = false } }
-        try await Blocking.run(timeout: timeout) { token in
+        try await Blocking.run(timeout: timeout, abandon: { [handle] in handle.retire() }) { token in
             var written = 0
             do {
                 try data.withUnsafeBytes { bytes in
@@ -131,7 +134,7 @@ public final class Connection: Sendable {
         let raw = try handle.value()
         try beginWrite()
         defer { state.withLock { $0.writing = false } }
-        try await Blocking.run(timeout: timeout) { token in
+        try await Blocking.run(timeout: timeout, abandon: { [handle] in handle.retire() }) { token in
             try CAPI.check { tc_conn_close_write(raw, token, $0) }
         }
     }

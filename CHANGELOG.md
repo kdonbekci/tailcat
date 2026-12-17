@@ -29,9 +29,12 @@
   accepts parked in C can no longer use up Dispatch's constrained pool
   (64 threads on a Mac) and stop later calls, dials included, from
   even starting. A call whose C operation outlives its deadline or
-  cancellation by two seconds is given up on: the caller gets
-  `TailcatError.timeout` or `CancellationError`, and the late result
-  is dropped, closing any connection or listener in it. Each close
+  cancellation by two seconds is given up on: the caller gets the new
+  `TailcatError.abandoned` (or `CancellationError`, when cancelled),
+  and the late result is dropped, closing any connection or listener
+  in it. A connection's abandoned receive, send or `closeWrite` also
+  closes the connection, since the call may still read or write
+  bytes; an ordinary timeout still leaves it usable. Each close
   runs on a thread of its own, so one that hangs no longer holds up
   every later close in the process.
 

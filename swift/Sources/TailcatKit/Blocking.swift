@@ -27,16 +27,18 @@ enum Blocking {
     /// The first outcome wins: a result, including a success that races a
     /// cancellation, which stays caller-owned. If C still hasn't returned
     /// `grace` after the deadline or the cancellation, the caller stops
-    /// waiting with ``TailcatError/timeout`` or a CancellationError, and the
-    /// late result is dropped (a connection or listener in it closes itself).
-    /// A connection whose call was abandoned this way may have lost bytes:
-    /// close it.
+    /// waiting: it gets ``TailcatError/abandoned``, or a CancellationError
+    /// when it was cancelled, `abandon` runs, and the late result is dropped
+    /// (a connection or listener in it closes itself). A call on a
+    /// connection passes an `abandon` that closes it, since the abandoned
+    /// call may still read or write bytes.
     static func run<T: Sendable>(timeout: Duration? = nil, grace: Duration = overrunGrace,
+                                abandon: (@Sendable () -> Void)? = nil,
                                 _ body: @escaping @Sendable (UInt64) throws -> T) async throws -> T {
         try Task.checkCancellation()
         let token = try CancellationToken(timeout: timeout)
-        let outcome = Outcome<T>()
-        if let timeout { outcome.backstop(after: timeout + grace, TailcatError.timeout) }
+        let outcome = Outcome<T>(abandon: abandon)
+        if let timeout { outcome.backstop(after: timeout + grace, TailcatError.abandoned) }
         DispatchQueue(label: "dev.tailcat.blocking", qos: .userInitiated).async {
             outcome.finish(Result { try body(token.handle) })
         }
@@ -50,23 +52,34 @@ enum Blocking {
 }
 
 /// The first of a C call's result and its backstops. Later ones are dropped.
-private final class Outcome<T: Sendable>: Sendable {
+/// A backstop that wins runs `abandon`.
+final class Outcome<T: Sendable>: Sendable {
     private enum State: Sendable {
         case waiting(CheckedContinuation<T, any Error>?)
         case finished(Result<T, any Error>?) // nil once delivered
     }
     private let state = OSAllocatedUnfairLock<State>(initialState: .waiting(nil))
     private let backstops = OSAllocatedUnfairLock<[any DispatchSourceTimer]>(uncheckedState: [])
+    private let abandon: (@Sendable () -> Void)?
 
-    func finish(_ result: Result<T, any Error>) {
+    init(abandon: (@Sendable () -> Void)? = nil) {
+        self.abandon = abandon
+    }
+
+    private var isFinished: Bool { state.withLock { if case .finished = $0 { true } else { false } } }
+
+    /// Delivers `result` unless something finished first; true when it won.
+    @discardableResult
+    func finish(_ result: Result<T, any Error>) -> Bool {
         let continuation: CheckedContinuation<T, any Error>?? = state.withLock { state in
             guard case .waiting(let continuation) = state else { return nil }
             state = .finished(continuation == nil ? result : nil)
             return .some(continuation)
         }
-        guard let continuation else { return } // already finished
+        guard let continuation else { return false } // already finished
         continuation?.resume(with: result)
         for timer in backstops.withLock({ timers in defer { timers = [] }; return timers }) { timer.cancel() }
+        return true
     }
 
     func value() async throws -> T {
@@ -85,20 +98,24 @@ private final class Outcome<T: Sendable>: Sendable {
         }
     }
 
-    /// Finishes with error after delay, unless something finishes first. A
-    /// delay too long to schedule (no deadline, in effect) sets nothing.
+    /// Finishes with error after delay, and runs `abandon`, unless something
+    /// finishes first. Sets nothing once finished, or for a delay too long to
+    /// schedule (no deadline, in effect).
     func backstop(after delay: Duration, _ error: any Error & Sendable) {
         let nanoseconds = delay.nanosecondsForC
-        guard nanoseconds < Int64(Int32.max) * 1_000_000_000 else { return }
+        guard nanoseconds < Int64(Int32.max) * 1_000_000_000, !isFinished else { return }
         let timer = DispatchSource.makeTimerSource(queue: Blocking.timers)
         timer.schedule(deadline: .now() + .nanoseconds(Int(nanoseconds)))
-        timer.setEventHandler { [weak self] in self?.finish(.failure(error)) }
-        let finished = state.withLock { if case .finished = $0 { true } else { false } }
-        guard !finished else { return }
-        backstops.withLock { $0.append(timer) }
+        timer.setEventHandler { [weak self] in
+            guard let self, self.finish(.failure(error)) else { return }
+            self.abandon?()
+        }
+        // Started before anything can release it: releasing a Dispatch source
+        // that was never started traps.
         timer.resume()
-        // A finish between the check and the append missed this timer.
-        if state.withLock({ if case .finished = $0 { true } else { false } }) { timer.cancel() }
+        backstops.withLock { $0.append(timer) }
+        // A finish since the check took the timers before this one joined.
+        if isFinished { timer.cancel() }
     }
 }
 
@@ -155,7 +172,18 @@ final class Handle: Sendable {
     }
 
     func close() async {
-        let closing = state.withLock { state in
+        await startClosing().value
+    }
+
+    /// Starts closing without waiting: later calls on the handle throw
+    /// ``TailcatError/closed`` at once, and the close interrupts any call
+    /// still running in C.
+    func retire() {
+        _ = startClosing()
+    }
+
+    private func startClosing() -> Task<Void, Never> {
+        state.withLock { state in
             if let closing = state.closing { return closing }
             let raw = state.raw
             state.raw = 0
@@ -165,7 +193,6 @@ final class Handle: Sendable {
             state.closing = closing
             return closing
         }
-        await closing.value
     }
 
     deinit {

@@ -70,17 +70,20 @@ struct OfflineTests {
         let dropped = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         let started = ContinuousClock.now
+        let abandoned = DispatchSemaphore(value: 0)
         do {
-            _ = try await Blocking.run(timeout: .milliseconds(50), grace: .milliseconds(100)) { _ in
+            _ = try await Blocking.run(timeout: .milliseconds(50), grace: .milliseconds(100),
+                                       abandon: { abandoned.signal() }) { _ in
                 release.wait() // ignores the token, as an overrunning call would
                 defer { returned.signal() }
                 return Probe { dropped.signal() }
             }
             Issue.record("an overrunning call returned its result")
         } catch {
-            #expect(error as? TailcatError == .timeout)
+            #expect(error as? TailcatError == .abandoned)
         }
         #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(signalled(abandoned))
         release.signal()
         #expect(signalled(returned))
         #expect(signalled(dropped))
@@ -89,8 +92,9 @@ struct OfflineTests {
     /// A cancelled call that C doesn't end is given up on after the grace.
     @Test func aCancelledOverrunIsAbandoned() async throws {
         let release = DispatchSemaphore(value: 0)
+        let abandoned = DispatchSemaphore(value: 0)
         let call = Task {
-            try await Blocking.run(grace: .milliseconds(100)) { _ in release.wait() }
+            try await Blocking.run(grace: .milliseconds(100), abandon: { abandoned.signal() }) { _ in release.wait() }
         }
         try await Task.sleep(for: .milliseconds(50))
         let started = ContinuousClock.now
@@ -98,7 +102,38 @@ struct OfflineTests {
         do { try await call.value; Issue.record("a cancelled overrun returned") }
         catch { #expect(error is CancellationError) }
         #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(signalled(abandoned))
         release.signal()
+    }
+
+    /// A backstop set after the call finished sets nothing. It used to make a
+    /// Dispatch timer and release it unstarted, which traps.
+    @Test func aBackstopAfterTheResultSetsNothing() async throws {
+        let outcome = Outcome<Int>(abandon: { Issue.record("a finished call was abandoned") })
+        #expect(outcome.finish(.success(1)))
+        outcome.backstop(after: .milliseconds(10), CancellationError())
+        outcome.backstop(after: .milliseconds(10), TailcatError.abandoned)
+        #expect(try await outcome.value() == 1)
+        #expect(!outcome.finish(.success(2)))
+        try await Task.sleep(for: .milliseconds(50))
+    }
+
+    /// Cancellation racing completion, as every session teardown does.
+    @Test func cancellationRacingCompletionIsSafe() async throws {
+        for round in 0..<2_000 {
+            let call = Task { try await Blocking.run(grace: .milliseconds(5)) { _ in round } }
+            if round % 2 == 0 { await Task.yield() }
+            call.cancel()
+            _ = try? await call.value
+        }
+    }
+
+    /// A call that finishes in time never runs its abandon hook.
+    @Test func aCallInTimeIsNotAbandoned() async throws {
+        let value = try await Blocking.run(timeout: .milliseconds(50), grace: .milliseconds(50),
+                                           abandon: { Issue.record("abandoned a call that returned") }) { _ in 3 }
+        #expect(value == 3)
+        try await Task.sleep(for: .milliseconds(150))
     }
 
     /// A result inside the grace still wins over the backstop.

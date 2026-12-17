@@ -91,9 +91,11 @@ Each blocking call runs on a serial Dispatch queue of its own. Those draw on
 Dispatch's overcommit threads, so any number of idle receives and accepts parked
 in C never stops a later call from starting. A call whose C operation outlives its
 deadline, or its cancellation, by two seconds is given up on: the caller gets
-`TailcatError.timeout` or `CancellationError`, and the late result is dropped (a
-connection or listener in it closes itself). A connection whose receive or send
-was given up on this way may have lost bytes, so close it.
+`TailcatError.abandoned` (or `CancellationError`, when it was cancelled), and the
+late result is dropped (a connection or listener in it closes itself). A receive,
+send or `closeWrite` given up on this way also closes its connection, since the
+abandoned call may still read or write bytes: an ordinary timeout still leaves a
+connection usable, an abandoned call never does.
 
 One receive and one send can run concurrently on worker threads. Overlapping
 receives, or overlapping sends/`closeWrite` calls, throw `invalidArgument`;
