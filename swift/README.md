@@ -92,16 +92,16 @@ Dispatch's overcommit threads, so any number of idle receives and accepts parked
 in C never stops a later call from starting. A call whose C operation outlives its
 deadline, or its cancellation, by two seconds is given up on: the caller gets
 `TailcatError.abandoned` (or `CancellationError`, when it was cancelled), and the
-late result is dropped (a connection or listener in it closes itself). A receive,
-send or `closeWrite` given up on this way also closes its connection, since the
-abandoned call may still read or write bytes: an ordinary timeout still leaves a
-connection usable, an abandoned call never does.
+late result is dropped (a connection or listener in it closes itself). An
+abandoned receive, send or `closeWrite` retires its connection before throwing,
+since the call may still read or write bytes. Later calls immediately throw
+`TailcatError.closed` while teardown runs in the background.
 
 One receive and one send can run concurrently on worker threads. Overlapping
 receives, or overlapping sends/`closeWrite` calls, throw `invalidArgument`;
 await a send before starting another or half-closing. `receive` returns available
-bytes, up to `maxLength`, and empty `Data` at EOF. Cancelling a read or accept
-leaves the connection or listener usable. `send` handles short writes under one
+bytes, up to `maxLength`, and empty `Data` at EOF. Ordinary timeouts and cancellations
+leave the connection or listener usable. `send` handles short writes under one
 deadline. A failure after bytes have been transmitted throws
 `PartialWriteError`, including `bytesWritten` and `underlyingError`; do not replay
 that prefix. If a read returns both bytes and an error, the bytes are delivered

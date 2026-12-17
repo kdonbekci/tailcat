@@ -58,8 +58,15 @@ struct OfflineTests {
         for call in calls { try await call.value }
     }
 
-    /// A call that outlives its deadline by the grace is given up on, and its
-    /// late result is dropped rather than handed to anyone.
+    /// A local C resource with the same handle lifetime as a connection.
+    private func makeHandle() throws -> Handle {
+        var raw: UInt64 = 0
+        try CAPI.check { tc_token_new(-1, &raw, $0) }
+        return Handle(raw)
+    }
+
+    /// A call that outlives its deadline by the grace retires its handle
+    /// before the error reaches the caller. Its late result is dropped.
     @Test func anOverrunIsAbandonedAndItsLateResultDropped() async throws {
         final class Probe: Sendable {
             let dropped: @Sendable () -> Void
@@ -70,20 +77,20 @@ struct OfflineTests {
         let dropped = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         let started = ContinuousClock.now
-        let abandoned = DispatchSemaphore(value: 0)
+        let handle = try makeHandle()
         do {
             _ = try await Blocking.run(timeout: .milliseconds(50), grace: .milliseconds(100),
-                                       abandon: { abandoned.signal() }) { _ in
+                                       abandon: { handle.retire() }) { _ in
                 release.wait() // ignores the token, as an overrunning call would
                 defer { returned.signal() }
                 return Probe { dropped.signal() }
             }
             Issue.record("an overrunning call returned its result")
         } catch {
+            #expect(throws: TailcatError.closed) { try handle.value() }
             #expect(error as? TailcatError == .abandoned)
         }
         #expect(ContinuousClock.now - started < .seconds(2))
-        #expect(signalled(abandoned))
         release.signal()
         #expect(signalled(returned))
         #expect(signalled(dropped))
@@ -91,31 +98,37 @@ struct OfflineTests {
 
     /// A cancelled call that C doesn't end is given up on after the grace.
     @Test func aCancelledOverrunIsAbandoned() async throws {
+        let (entered, signal) = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
-        let abandoned = DispatchSemaphore(value: 0)
+        let handle = try makeHandle()
         let call = Task {
-            try await Blocking.run(grace: .milliseconds(100), abandon: { abandoned.signal() }) { _ in release.wait() }
+            defer { #expect(throws: TailcatError.closed) { try handle.value() } }
+            try await Blocking.run(grace: .milliseconds(100), abandon: { handle.retire() }) { _ in
+                signal.finish()
+                release.wait()
+            }
         }
-        try await Task.sleep(for: .milliseconds(50))
+        for await _ in entered {}
         let started = ContinuousClock.now
         call.cancel()
         do { try await call.value; Issue.record("a cancelled overrun returned") }
         catch { #expect(error is CancellationError) }
         #expect(ContinuousClock.now - started < .seconds(2))
-        #expect(signalled(abandoned))
         release.signal()
     }
 
     /// A backstop set after the call finished sets nothing. It used to make a
     /// Dispatch timer and release it unstarted, which traps.
-    @Test func aBackstopAfterTheResultSetsNothing() async throws {
-        let outcome = Outcome<Int>(abandon: { Issue.record("a finished call was abandoned") })
-        #expect(outcome.finish(.success(1)))
+    @Test func aBackstopAfterTheResultSetsNothing() async {
+        let outcome = Outcome<Int>()
+        outcome.finish(.success(1))
         outcome.backstop(after: .milliseconds(10), CancellationError())
         outcome.backstop(after: .milliseconds(10), TailcatError.abandoned)
-        #expect(try await outcome.value() == 1)
-        #expect(!outcome.finish(.success(2)))
-        try await Task.sleep(for: .milliseconds(50))
+        outcome.finish(.success(2))
+        guard case .success(1) = await outcome.value() else {
+            Issue.record("a finished call was abandoned")
+            return
+        }
     }
 
     /// Cancellation racing completion, as every session teardown does.
