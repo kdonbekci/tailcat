@@ -11,6 +11,10 @@ public enum TailcatError: Error, Sendable, Equatable, CustomStringConvertible {
     case invalidKey(String)
     case closed
     case timeout
+    /// A call outlived its deadline in C by ``Blocking/overrunGrace`` and
+    /// was given up on. A connection's call also closed the connection, since
+    /// it may still read or write bytes: its later calls throw ``closed``.
+    case abandoned
     case invalidPort
     case internalError(String)
 
@@ -21,6 +25,7 @@ public enum TailcatError: Error, Sendable, Equatable, CustomStringConvertible {
         case .invalidKey(let message): "invalid identity: \(message)"
         case .closed: "closed"
         case .timeout: "timed out"
+        case .abandoned: "gave up on a call that outlived its deadline"
         case .invalidPort: "invalid port"
         case .internalError(let message): message
         }

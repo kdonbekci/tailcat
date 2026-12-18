@@ -73,8 +73,9 @@ all its child handles, interrupts active calls, and waits for teardown off-threa
 Prefer explicit close when shutdown completion matters.
 `drain` waits for TCP shutdown traffic before the peer is closed.
 
-Explicit close and deinitialization use a dedicated teardown thread, so shutdown
-can interrupt idle I/O even when the Dispatch worker pool is fully occupied.
+Explicit close and deinitialization run each close on a thread of its own, so
+shutdown can interrupt idle I/O even when Dispatch's worker pools are fully
+occupied, and a close that hangs holds up no other.
 
 ### Cancellation and I/O
 
@@ -86,11 +87,21 @@ alive until the original synchronous call returns. Completion can win a
 cancellation race, in which case the successful result is delivered and owned
 normally.
 
+Each blocking call runs on a serial Dispatch queue of its own. Those draw on
+Dispatch's overcommit threads, so any number of idle receives and accepts parked
+in C never stops a later call from starting. A call whose C operation outlives its
+deadline, or its cancellation, by two seconds is given up on: the caller gets
+`TailcatError.abandoned` (or `CancellationError`, when it was cancelled), and the
+late result is dropped (a connection or listener in it closes itself). An
+abandoned receive, send or `closeWrite` retires its connection before throwing,
+since the call may still read or write bytes. Later calls immediately throw
+`TailcatError.closed` while teardown runs in the background.
+
 One receive and one send can run concurrently on worker threads. Overlapping
 receives, or overlapping sends/`closeWrite` calls, throw `invalidArgument`;
 await a send before starting another or half-closing. `receive` returns available
-bytes, up to `maxLength`, and empty `Data` at EOF. Cancelling a read or accept
-leaves the connection or listener usable. `send` handles short writes under one
+bytes, up to `maxLength`, and empty `Data` at EOF. Ordinary timeouts and cancellations
+leave the connection or listener usable. `send` handles short writes under one
 deadline. A failure after bytes have been transmitted throws
 `PartialWriteError`, including `bytesWritten` and `underlyingError`; do not replay
 that prefix. If a read returns both bytes and an error, the bytes are delivered
@@ -129,7 +140,9 @@ flows. Configure it before startup when access should be restricted immediately.
 so denying the last key admits nobody. The denied client's open connections stall
 rather than reset, so close them: `Connection.peerKey`, read from the
 connection's `tc_info` `peer_public_key`, names the authenticated client behind
-each accepted connection (and the server, on a dialed one).
+each accepted connection (and the server, on a dialed one). `peerPaths()` reads
+how packets reach each client now, direct or through which relay region, from the
+server's own state without sending anything, so it is cheap to poll.
 Addresses and private/pre-shared keys are secrets. The wrapper never logs them.
 `LogSink` receives Swift lifecycle messages; the C API discards Go logs.
 

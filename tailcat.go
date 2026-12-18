@@ -647,9 +647,31 @@ func (s *Server) Start() error {
 // StartContext is Start with a context bounding relay discovery and startup.
 // Cancelling ctx after startup does not stop the server; use Close instead.
 func (s *Server) StartContext(ctx context.Context) error {
-	s.startMu.Lock()
+	if err := lockContext(ctx, &s.startMu); err != nil {
+		return err
+	}
 	defer s.startMu.Unlock()
 	return s.startLocked(ctx)
+}
+
+// lockContext locks mu, or gives up with ctx's error if ctx ends first,
+// so a caller waiting out another's slow start keeps its own deadline.
+func lockContext(ctx context.Context, mu *sync.Mutex) error {
+	if mu.TryLock() {
+		return nil
+	}
+	t := time.NewTicker(10 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			if mu.TryLock() {
+				return nil
+			}
+		}
+	}
 }
 
 // startLocked implements Start, with ctx bounding the startup network
@@ -2322,7 +2344,9 @@ type PingResult struct {
 // the DERP relay, and configures WireGuard. Failed attempts are
 // retried on the next call.
 func (c *Client) ensureStarted(ctx context.Context) error {
-	c.startMu.Lock()
+	if err := lockContext(ctx, &c.startMu); err != nil {
+		return err
+	}
 	defer c.startMu.Unlock()
 	if c.started {
 		return nil
@@ -2461,8 +2485,11 @@ func (c *Client) DiscoPing(ctx context.Context) (*ipnstate.PingResult, error) {
 		// (tailcat has no control plane distributing endpoints), so a
 		// pure ping loop would stay on DERP forever. Send a TSMP ping
 		// through the tunnel to nudge direct path discovery along;
-		// its reply doesn't matter.
-		c.lb.sys.Engine.Get().Ping(peer.Addresses().At(0).Addr(), tailcfg.PingTSMP, 0, func(*ipnstate.PingResult) {})
+		// its reply doesn't matter. Engine.Ping injects the packet with
+		// no context, so it can block while the tunnel's outbound queue
+		// is full; it runs apart so that ctx alone bounds this call.
+		eng, ip := c.lb.sys.Engine.Get(), peer.Addresses().At(0).Addr()
+		go eng.Ping(ip, tailcfg.PingTSMP, 0, func(*ipnstate.PingResult) {})
 	}
 	ch := make(chan *ipnstate.PingResult, 1)
 	res := new(ipnstate.PingResult)

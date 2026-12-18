@@ -403,3 +403,52 @@ func TestE2EPeerPublicKeyAndDenyClient(t *testing.T) {
 		t.Fatal("a new client dialed a server whose last key was denied")
 	}
 }
+
+func TestE2EServerPeers(t *testing.T) {
+	x := newE2E(t)
+	peers := func() []peerPath {
+		t.Helper()
+		text, err := ServerPeers(x.server, x.token())
+		if err != nil {
+			t.Fatalf("server peers: %v", err)
+		}
+		var ps []peerPath
+		if err := json.Unmarshal([]byte(text), &ps); err != nil {
+			t.Fatalf("server peers %q: %v", text, err)
+		}
+		return ps
+	}
+	if ps := peers(); len(ps) != 0 {
+		t.Fatalf("peers before any client = %+v; want none", ps)
+	}
+
+	x.connect(TCP)
+	clientKey := x.info(x.client)["public_key"].(string)
+	// The path may still be settling just after the dial, which leaves the
+	// client out.
+	deadline := time.Now().Add(10 * time.Second)
+	var ps []peerPath
+	for ps = peers(); len(ps) == 0; ps = peers() {
+		if time.Now().After(deadline) {
+			t.Fatal("client path still unknown after 10s")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(ps) != 1 || ps[0].PublicKey != clientKey {
+		t.Fatalf("peers = %+v; want only the client %q", ps, clientKey)
+	}
+	p := ps[0]
+	if p.Direct && (p.Endpoint == "" || p.DERPRegionCode != "") {
+		t.Fatalf("direct peer %+v; want an endpoint and no region", p)
+	}
+	if !p.Direct && p.Endpoint != "" {
+		t.Fatalf("relayed peer %+v; want no endpoint", p)
+	}
+
+	if err := DenyClient(x.server, x.token(), clientKey); err != nil {
+		t.Fatalf("deny: %v", err)
+	}
+	if ps := peers(); len(ps) != 0 {
+		t.Fatalf("peers after denying the client = %+v; want none", ps)
+	}
+}

@@ -253,6 +253,17 @@ func TestDenyClientKeepsAdmissionRestricted(t *testing.T) {
 // TestInfoOmitsUnknownPeerPublicKey checks that a connection whose peer
 // key is unknown has no peer_public_key in its info, rather than an
 // empty or zero key.
+func TestServerPeersNeedsAStartedServer(t *testing.T) {
+	s, err := NewServer(`{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Close(s)
+	if _, err := ServerPeers(s, NoCancel); !errors.Is(err, ErrArgument) {
+		t.Errorf("peers of an unstarted server: %v; want ErrArgument", err)
+	}
+}
+
 func TestInfoOmitsUnknownPeerPublicKey(t *testing.T) {
 	h, _ := testPipe(t)
 	text, err := Info(h, NoCancel)

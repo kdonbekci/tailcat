@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -598,6 +599,47 @@ func DenyClient(id, token Handle, text string) error {
 		}
 		return nil
 	})
+}
+
+// peerPath is one element of [ServerPeers]' JSON.
+type peerPath struct {
+	PublicKey      string `json:"public_key"`
+	Direct         bool   `json:"direct"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	DERPRegionCode string `json:"derp_region_code,omitempty"`
+}
+
+// ServerPeers reports how packets reach each client the server has a path
+// to now: a direct UDP endpoint, or the DERP region relaying them. It reads
+// the server's own path state (see [tailcat.Server.Status]) and sends
+// nothing, so it is cheap enough to poll. A client with neither, one whose
+// path is still settling or one just disconnected, is left out. The token
+// bounds waiting for a concurrent start; the server must have started.
+func ServerPeers(id, token Handle) (out string, err error) {
+	err = use[*server](id, token, func(ctx context.Context, e *entry, s *server) error {
+		if err := s.gate.lock(ctx); err != nil {
+			return err
+		}
+		defer s.gate.unlock()
+		if !s.started {
+			return fmt.Errorf("%w: server has not started", ErrArgument)
+		}
+		st := s.server.Status()
+		peers := make([]peerPath, 0, len(st.Peer))
+		for k, ps := range st.Peer {
+			switch {
+			case ps.CurAddr != "":
+				peers = append(peers, peerPath{PublicKey: k.String(), Direct: true, Endpoint: ps.CurAddr})
+			case ps.Relay != "":
+				peers = append(peers, peerPath{PublicKey: k.String(), DERPRegionCode: ps.Relay})
+			}
+		}
+		slices.SortFunc(peers, func(a, b peerPath) int { return strings.Compare(a.PublicKey, b.PublicKey) })
+		b, err := json.Marshal(peers)
+		out = string(b)
+		return err
+	})
+	return
 }
 
 func Drain(id, token Handle) error {

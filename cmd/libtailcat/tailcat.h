@@ -376,6 +376,20 @@ int32_t tc_server_deny_client(tc_handle server, tc_token cancellation_token,
     char *public_key, char **error);
 
 /**
+ * Return allocated JSON in *out describing how packets reach each client the
+ * started server has a path to now, read from its own path state: it sends
+ * nothing, so it is cheap to poll. The JSON is an array sorted by public_key, one
+ * object per client: public_key (text-encoded node key), direct (bool), and
+ * either endpoint (host:port, when direct) or derp_region_code (the relaying DERP
+ * region). A client whose path is still settling, or one just disconnected, is
+ * left out. Endpoints are network addresses: keep them out of logs.
+ *
+ * The token bounds waiting for a concurrent start. Release the JSON with tc_free.
+ */
+int32_t tc_server_peers(tc_handle server, tc_token cancellation_token,
+    char **out, char **error);
+
+/**
  * Wait for a client's/server's TCP stack to finish shutdown traffic.
  *
  * Call after closing its connections or reaching EOF, BEFORE closing the peer
